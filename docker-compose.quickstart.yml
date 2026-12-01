@@ -1,14 +1,26 @@
-# vigil quickstart: pulls the 3 published GHCR images (no local build, no
-# model download — stub backends) and brings up the gateway + both inference
-# services on the dev API keys. This is the clone-to-first-verdict path:
-# measured ~16 s cold (pull included) / 6.5 s warm — see README.md "Run it":
+# vigil quickstart: pulls the 3 published GHCR images (no local build) and
+# brings up the gateway + both inference services with the REAL ONNX models
+# baked into the images (multilingual toxicity for text, NSFW for images).
+# First pull is a few hundred MB (compressed: ~192 MB text, ~174 MB image,
+# plus the small gateway); the text model takes a few seconds to load and
+# needs ~700 MiB RAM, so the gateway waits for the inference healthchecks.
 #
 #   git clone https://github.com/mriviere-company/vigil.git && cd vigil
 #   docker compose -f docker-compose.quickstart.yml up -d
 #
+# Safe by default: the gateway listens on 127.0.0.1 only and the inference
+# services are not published at all (they have no auth; only the gateway is
+# the public surface). Variables (all optional, see .env.example):
+#   VIGIL_TAG, VIGIL_BIND_ADDR, VIGIL_PORT, API_KEYS, VIGIL_DOMAIN
+#
+# To serve it on your own server with automatic HTTPS (Caddy, /metrics
+# blocked), set real API_KEYS and a domain pointing at the host:
+#   API_KEYS=mykey:pro VIGIL_DOMAIN=vigil.example.com \
+#     docker compose -f docker-compose.quickstart.yml --profile tls up -d
+#
 # Images are published by the `publish` job in .github/workflows/ci.yml on
 # every green push to `main` (tags `latest` + `sha-<short>`) and on `v*`
-# release tags (semver tag) — see that job for exactly which tag lands where.
+# release tags (semver tag) — pin VIGIL_TAG to one of them for reproducibility.
 #
 # Prometheus + Grafana are intentionally NOT part of the default `up` here
 # (see the `monitoring` profile below): the quickstart path is 3 containers.
@@ -18,15 +30,18 @@
 
 services:
   gateway:
-    image: ghcr.io/mriviere-company/vigil-gateway:latest
+    image: ghcr.io/mriviere-company/vigil-gateway:${VIGIL_TAG:-latest}
     ports:
-      - "8080:8080"
+      # Loopback by default. Set VIGIL_BIND_ADDR=0.0.0.0 only with your own
+      # API_KEYS (or put the `tls` profile in front and keep 127.0.0.1).
+      - "${VIGIL_BIND_ADDR:-127.0.0.1}:${VIGIL_PORT:-8080}:8080"
     environment:
       TEXT_SERVICE_URL: http://inference-text:8001
       IMAGE_SERVICE_URL: http://inference-image:8002
-      # Dev-only default keys (free + pro tier) — never use these in a real
-      # deployment; override API_KEYS there.
-      API_KEYS: "dev-free:free,dev-pro:pro"
+      # The dev keys below are public (they are in the repo): acceptable ONLY
+      # while the gateway is bound to localhost. Override API_KEYS before
+      # exposing it (VIGIL_BIND_ADDR=0.0.0.0 or the `tls` profile).
+      API_KEYS: ${API_KEYS:-dev-free:free,dev-pro:pro}
     # No compose healthcheck: the runtime image is
     # gcr.io/distroless/static-debian12:nonroot (see gateway/Dockerfile) —
     # there is no shell, so a CMD/CMD-SHELL healthcheck isn't possible without
@@ -34,35 +49,52 @@ services:
     # via `GET /v1/health`; see docker-compose.yml's header comment for the
     # full reasoning (mirrored here verbatim).
     depends_on:
-      - inference-text
-      - inference-image
+      inference-text:
+        condition: service_healthy
+      inference-image:
+        condition: service_healthy
 
   inference-text:
-    image: ghcr.io/mriviere-company/vigil-text:latest
-    ports:
-      - "8001:8001"
-    environment:
-      # Stub backend: zero model download, deterministic scores.
-      MODEL_BACKEND: stub
+    image: ghcr.io/mriviere-company/vigil-text:${VIGIL_TAG:-latest}
+    # Not published on the host: reachable only by the gateway over the
+    # compose network (no API-key auth on the inference services).
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
       interval: 30s
       timeout: 3s
-      start_period: 5s
+      start_period: 60s
       retries: 3
 
   inference-image:
-    image: ghcr.io/mriviere-company/vigil-image:latest
-    ports:
-      - "8002:8002"
-    environment:
-      MODEL_BACKEND: stub
+    image: ghcr.io/mriviere-company/vigil-image:${VIGIL_TAG:-latest}
+    # Not published on the host (see inference-text).
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"]
       interval: 30s
       timeout: 3s
-      start_period: 5s
+      start_period: 60s
       retries: 3
+
+  # Optional HTTPS front for running on your own server:
+  # `VIGIL_DOMAIN=vigil.example.com docker compose -f docker-compose.quickstart.yml --profile tls up -d`
+  # Config in deploy/Caddyfile. When using it, set VIGIL_BIND_ADDR=127.0.0.1
+  # (default) so the plain-HTTP gateway port is not also exposed.
+  caddy:
+    image: caddy:2.8.4-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    environment:
+      # Defaults to localhost (Caddy internal CA); set a real domain for Let's Encrypt.
+      VIGIL_DOMAIN: ${VIGIL_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - gateway
 
   # Off by default — `docker compose -f docker-compose.quickstart.yml --profile monitoring up -d`
   # to include them. Same images/config as docker-compose.yml.
@@ -70,7 +102,7 @@ services:
     image: prom/prometheus:v2.55.1
     profiles: ["monitoring"]
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
@@ -78,7 +110,7 @@ services:
     image: grafana/grafana:11.3.1
     profiles: ["monitoring"]
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       # Anonymous admin access — fine for a local-only dev stack, never for a
       # real deployment.
@@ -90,3 +122,7 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+
+volumes:
+  caddy_data:
+  caddy_config:

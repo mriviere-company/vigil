@@ -1,17 +1,15 @@
 # vigil local stack: gateway + 2 Python inference services + Prometheus +
-# Grafana (Phase 4). Docker is not available on the host that authored this
-# file — it is written and validated as YAML only (see the Phase 4 report for
-# the `python3 -c "import yaml..."` validation command); its first live
-# verification (image builds, healthchecks, Grafana screenshots) is deferred
-# to whenever a Docker host is available, per PLAN.md Phase 4.
+# Grafana, all built from source. The inference images use their default
+# `runtime` target (real ONNX models baked in; ~700 MiB RAM for text, a few
+# seconds to load). For a fast, model-free stack set INFERENCE_TARGET=runtime-stub
+# (deterministic stub scores), e.g. `INFERENCE_TARGET=runtime-stub make up`.
+# Every published port is bound to 127.0.0.1 (Grafana runs with anonymous
+# admin; the inference services have no auth).
 #
-# Deviation from the original plan worth flagging: the gateway service below
-# builds with `context: gateway`, not `context: .` — gateway/Dockerfile does
-# `COPY go.mod go.sum ./` and `COPY . .`, which only resolve correctly if the
-# build context *is* the gateway/ directory (its module lives at
-# gateway/go.mod, not at the repo root, and it imports nothing outside
-# gateway/). A `context: .` + `dockerfile: gateway/Dockerfile` pairing would
-# have Docker look for go.mod at the repo root and fail immediately.
+# The gateway builds with `context: gateway`, not `context: .` —
+# gateway/Dockerfile does `COPY go.mod go.sum ./` and `COPY . .`, which only
+# resolve if the build context *is* the gateway/ directory (its module lives
+# at gateway/go.mod and imports nothing outside gateway/).
 
 services:
   gateway:
@@ -19,7 +17,7 @@ services:
       context: gateway
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       TEXT_SERVICE_URL: http://inference-text:8001
       IMAGE_SERVICE_URL: http://inference-image:8002
@@ -31,30 +29,23 @@ services:
     # there is no shell, so a CMD/CMD-SHELL healthcheck isn't possible without
     # bundling a dedicated probe binary, which would work against the
     # <20MB image-size target for no real benefit. It's also unnecessary for
-    # correctness: the gateway's circuit breaker already tolerates absent or
-    # unhealthy downstreams (returns 202 pending instead of hanging), so a
-    # plain `depends_on` (start-order only, no health gate) is sufficient —
-    # real health is observed externally via `GET /v1/health`.
+    # correctness: the gateway's circuit breaker tolerates absent or unhealthy
+    # downstreams (returns 202 pending instead of hanging); it only waits for
+    # the inference services' healthchecks at startup, and its own health is
+    # observed externally via `GET /v1/health`.
     depends_on:
-      - inference-text
-      - inference-image
+      inference-text:
+        condition: service_healthy
+      inference-image:
+        condition: service_healthy
 
   inference-text:
     build:
       context: inference
       dockerfile: text/Dockerfile
+      target: ${INFERENCE_TARGET:-runtime}
     ports:
-      - "8001:8001"
-    environment:
-      # Default backend needs zero downloads so `make up` works out of the
-      # box. Real-model mode: set MODEL_BACKEND=onnx and uncomment
-      # MODEL_PATH/TOKENIZER_PATH below — the volume mount that makes them
-      # resolve inside the container is already present.
-      MODEL_BACKEND: stub
-      # MODEL_PATH: /app/models/onnx/model_quantized.onnx
-      # TOKENIZER_PATH: /app/models/tokenizer.json
-    volumes:
-      - ./inference/text/models:/app/models:ro
+      - "127.0.0.1:8001:8001"
     healthcheck:
       # Mirrors the HEALTHCHECK already baked into text/Dockerfile; repeated
       # here so compose's own health gate (used by dependents, `docker compose
@@ -62,38 +53,34 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
       interval: 30s
       timeout: 3s
-      start_period: 5s
+      start_period: 60s
       retries: 3
 
   inference-image:
     build:
       context: inference
       dockerfile: image/Dockerfile
+      target: ${INFERENCE_TARGET:-runtime}
     ports:
-      - "8002:8002"
-    environment:
-      MODEL_BACKEND: stub
-      # MODEL_PATH: /app/models/onnx/model_quantized.onnx
-    volumes:
-      - ./inference/image/models:/app/models:ro
+      - "127.0.0.1:8002:8002"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"]
       interval: 30s
       timeout: 3s
-      start_period: 5s
+      start_period: 60s
       retries: 3
 
   prometheus:
     image: prom/prometheus:v2.55.1
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
   grafana:
     image: grafana/grafana:11.3.1
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       # Anonymous admin access — fine for a local-only dev stack, never for a
       # real deployment.

@@ -1,0 +1,13 @@
+# Caddy reverse proxy for the quickstart `tls` profile
+# (docker-compose.quickstart.yml). Caddy obtains and renews a certificate for
+# $VIGIL_DOMAIN automatically (Let's Encrypt; DNS for the domain must point at
+# this host and ports 80/443 must be reachable). For `localhost` it uses its
+# own internal CA instead (browsers/curl will need -k or the root cert).
+{$VIGIL_DOMAIN} {
+	# /metrics is for the internal Prometheus only; never exposed publicly
+	# (mirrors the AWS ALB rule in infra/).
+	@metrics path /metrics /metrics/*
+	respond @metrics 403
+
+	reverse_proxy gateway:8080
+}
