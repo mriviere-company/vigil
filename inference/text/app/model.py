@@ -67,23 +67,65 @@ class OnnxModel:
 
     TOXICITY_LABEL_INDEX = 0
 
+    # Long-input handling — sliding windows, max aggregation.
+    # XLM-R has 512 position embeddings: a longer sequence makes onnxruntime
+    # fail ("invalid expand shape", HTTP 500) while the API accepts up to
+    # 10,000 characters (~2,500 French tokens). Truncating would silently let
+    # toxic content at the end of a long review through, so instead the token
+    # sequence is split into windows of at most MAX_SEQUENCE_LENGTH tokens
+    # (special tokens included) and each is scored; the verdict keeps the MAX
+    # score over windows: one toxic passage anywhere is enough to flag the
+    # text, which is the right bias for moderation (a mean would dilute it).
+    # Consecutive windows overlap by WINDOW_OVERLAP tokens (~ one long
+    # sentence) so a sentence straddling a boundary is seen whole by at least
+    # one window. 10,000 chars is ~6 windows, scored in one batched run.
+    MAX_SEQUENCE_LENGTH = 512
+    WINDOW_OVERLAP = 128
+    # Caps peak memory on pathological inputs (e.g. 10,000 emoji ~ 10,000
+    # tokens ~ 25 windows) by splitting very large batches into several runs.
+    MAX_WINDOWS_PER_RUN = 8
+
     def __init__(self, model_path: str, tokenizer_path: str, model_version: str) -> None:
         self.model_version = model_version
         self._tokenizer = Tokenizer.from_file(tokenizer_path)
+        # The tokenizer itself does the windowing: with stride set, tokens past
+        # max_length come back as `encoding.overflowing`, each window already
+        # carrying its own special tokens and the requested overlap.
+        self._tokenizer.enable_truncation(
+            max_length=self.MAX_SEQUENCE_LENGTH, stride=self.WINDOW_OVERLAP
+        )
+        # Padding id for batching windows of unequal length; masked out by the
+        # attention mask but kept at the real <pad> id because XLM-R derives
+        # its position ids from "token != pad".
+        pad_id = self._tokenizer.token_to_id("<pad>")
+        self._pad_id = pad_id if pad_id is not None else 0
         self._session = InferenceSession(model_path, providers=["CPUExecutionProvider"])
         self._input_names = {inp.name for inp in self._session.get_inputs()}
 
     def predict(self, content: str) -> dict[str, float]:
         encoding = self._tokenizer.encode(content)
-        input_ids = np.array([encoding.ids], dtype=np.int64)
-        attention_mask = np.array([encoding.attention_mask], dtype=np.int64)
+        windows = [encoding, *encoding.overflowing]
+
+        toxicity = 0.0
+        for start in range(0, len(windows), self.MAX_WINDOWS_PER_RUN):
+            batch = windows[start : start + self.MAX_WINDOWS_PER_RUN]
+            toxicity = max(toxicity, self._score_batch(batch))
+
+        return {"toxicity": toxicity, "spam": 0.0}
+
+    def _score_batch(self, windows: list[Any]) -> float:
+        """Max toxicity over a batch of windows, padded to the longest one."""
+        width = max(len(w.ids) for w in windows)
+        input_ids = np.full((len(windows), width), self._pad_id, dtype=np.int64)
+        attention_mask = np.zeros((len(windows), width), dtype=np.int64)
+        for row, window in enumerate(windows):
+            input_ids[row, : len(window.ids)] = window.ids
+            attention_mask[row, : len(window.ids)] = window.attention_mask
 
         feed: dict[str, Any] = {"input_ids": input_ids, "attention_mask": attention_mask}
         if "token_type_ids" in self._input_names:
             feed["token_type_ids"] = np.zeros_like(input_ids)
 
         (logits,) = self._session.run(None, feed)
-        sigmoid = 1.0 / (1.0 + np.exp(-logits[0]))
-        toxicity = float(sigmoid[self.TOXICITY_LABEL_INDEX])
-
-        return {"toxicity": toxicity, "spam": 0.0}
+        sigmoid = 1.0 / (1.0 + np.exp(-logits[:, self.TOXICITY_LABEL_INDEX]))
+        return float(sigmoid.max())
