@@ -71,6 +71,8 @@ CloudWatch, S3, IAM, Budgets), GitHub Actions, GHCR.
 | [`deploy/`](deploy) | Caddy config for the optional automatic-HTTPS profile of the quickstart compose file |
 | [`PLAN.md`](PLAN.md) | Original execution plan and design decisions (French) |
 | [`llms.txt`](llms.txt) | Short index of this repository for AI assistants |
+| [`inference/THIRD_PARTY_NOTICES.md`](inference/THIRD_PARTY_NOTICES.md) | Licences of the model weights shipped in the images (Apache-2.0, MIT base model) |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately |
 
 ## The scenario
 
@@ -235,7 +237,17 @@ the rate limiter: every throttled request gets `429` with a `Retry-After`
 header and the normalized error envelope, permitted requests still succeed, and
 there are **zero 5xx** across the run — all thresholds green.
 
-<!-- TODO: Grafana screenshots once docker available (make up && make load-test) -->
+![Grafana dashboard under synthetic traffic with an induced text-service outage](docs/images/grafana-dashboard.png)
+
+*The provisioned Grafana dashboard (`monitoring/`) after a ~9-minute local run of
+`docker-compose.quickstart.yml --profile monitoring` with the real ONNX models
+on a shared sandbox host: synthetic short French/English texts at ~9 req/s, a
+few small images, one burst on the `dev-free` key, and the text service stopped
+for ~60 s on purpose to show the breaker opening, `202 pending` and recovery.
+Not the k6 benchmark above. Text latency over the run, outage included: p50
+17 ms, p95 47 ms, p99 107 ms. Image calls are slower (p50 ~0.23 s, p95
+~0.6 s); the ~1.7 s image p99 is a few samples right after the text service
+restarted, probably CPU contention on the shared host.*
 
 ## Cost 💵
 
@@ -384,8 +396,8 @@ Honest scope boundaries, most documented inline in the code:
   a toxic phrase fused with unpunctuated text scores lower (0.79 in one test),
   scores shift slightly with batching (int8 model), and pathological input
   (10,000 emoji) takes ~10 s at 0.5 vCPU, beyond that timeout.
-- **Grafana screenshots are pending** a Docker host; the dashboard is
-  provisioned and committed under `monitoring/`.
+- **The Grafana screenshot is from a local, synthetic run**, not from the AWS
+  deployment or the k6 benchmark; the AWS stack's dashboards were not captured.
 - **The AWS environment is deployed on demand, not left running.** The first
   real `terraform apply` ran 2026-07-11 (ca-central-1, 61 resources, 4 min 20 s)
   and the API was validated live through the ALB before `terraform destroy`
