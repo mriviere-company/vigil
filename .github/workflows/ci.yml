@@ -257,7 +257,11 @@ jobs:
         # CLAUDE.md "Containers" standard / each Dockerfile's own header
         # comment).
         run: |
-          size_bytes=$(docker image inspect vigil-${{ matrix.service }}:ci --format='{{.Size}}')
+          # Sum of the uncompressed layer sizes: `docker image inspect .Size`
+          # also counts the compressed blobs on Docker's containerd image
+          # store (822 MB vs 630 MB real for the text image), so it would
+          # fail the gate depending on the runner's storage backend.
+          size_bytes=$(docker history --human=false --format '{{.Size}}' vigil-${{ matrix.service }}:ci | awk '{s+=$1} END {print s}')
           max_bytes=$((${{ matrix.max_size_mb }} * 1024 * 1024))
           size_mb=$((size_bytes / 1024 / 1024))
           echo "vigil-${{ matrix.service }}:ci is ${size_mb} MB (limit ${{ matrix.max_size_mb }} MB)"
@@ -369,7 +373,10 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
         run: |
-          IMAGE="ghcr.io/mriviere-company/vigil-${SERVICE}"
+          # GHCR requires a lowercase namespace; the owner is the repository's
+          # own, so a fork publishes to its own ghcr.io namespace.
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          IMAGE="ghcr.io/${OWNER}/vigil-${SERVICE}"
           if [[ "$REF" == refs/tags/v* ]]; then
             TAGS="$IMAGE:$REF_NAME"
           else
@@ -392,7 +399,7 @@ jobs:
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           labels: |
-            org.opencontainers.image.source=https://github.com/mriviere-company/vigil
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.licenses=MIT
           # Same builder/registry cache backend for every push of this
