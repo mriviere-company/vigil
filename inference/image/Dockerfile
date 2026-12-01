@@ -106,3 +106,8 @@ COPY --from=model /build/models/onnx/model_quantized.onnx /app/models/onnx/model
 
 ENV MODEL_BACKEND=onnx \
     MODEL_PATH=/app/models/onnx/model_quantized.onnx
+
+# Apache-2.0 section 4 / MIT: redistributing the weights means shipping their
+# licences and notices. World-readable, root-owned.
+COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
+COPY licenses/ /app/licenses/

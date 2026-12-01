@@ -113,3 +113,8 @@ COPY --from=model /build/models/tokenizer.json /app/models/tokenizer.json
 ENV MODEL_BACKEND=onnx \
     MODEL_PATH=/app/models/onnx/model_quantized.onnx \
     TOKENIZER_PATH=/app/models/tokenizer.json
+
+# Apache-2.0 section 4 / MIT: redistributing the weights means shipping their
+# licences and notices. World-readable, root-owned.
+COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
+COPY licenses/ /app/licenses/
