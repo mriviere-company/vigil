@@ -17,8 +17,14 @@ locals {
   gateway_cpu    = 256 # 0.25 vCPU
   gateway_memory = 512 # MB
 
-  inference_cpu    = 512  # 0.5 vCPU
-  inference_memory = 1024 # 1 GB
+  inference_cpu = 512 # 0.5 vCPU, both inference services
+
+  # Text model measured with the real ONNX weights: steady ~700 MiB,
+  # startup peak ~830 MiB, so 1024 left only ~18 % headroom. 2048 is the
+  # next valid Fargate memory for 0.5 vCPU.
+  inference_text_memory = 2048 # MB
+  # Image model uses ~200 MiB, 1 GB stays ample.
+  inference_image_memory = 1024 # MB
 
   service_discovery_namespace = "vigil.local"
 
@@ -153,8 +159,8 @@ module "gateway" {
 # ONNX model + tokenizer in at build time and set MODEL_PATH/TOKENIZER_PATH
 # (absolute paths inside the image) themselves, so ECS only has to pass
 # MODEL_BACKEND — no S3 fetch at boot, no task IAM role. Real models need
-# memory: if tasks get OOM-killed, raise local.inference_memory above
-# (Fargate pairs 0.5 vCPU with 1-4 GB; 2048 is the next step up). Set
+# memory: if tasks get OOM-killed, raise local.inference_text_memory above
+# (Fargate pairs 0.5 vCPU with 1-4 GB; 2048 is the current setting). Set
 # model_backend = "stub" for a near-free smoke test with the deterministic
 # StubModel (no model load, much lower memory/startup).
 module "inference_text" {
@@ -164,7 +170,7 @@ module "inference_text" {
   cluster_name   = aws_ecs_cluster.this.name
   image          = "${module.ecr.repository_urls[local.ecr_repo_names.text]}:${var.image_tag}"
   cpu            = local.inference_cpu
-  memory         = local.inference_memory
+  memory         = local.inference_text_memory
   container_port = 8001
 
   environment = {
@@ -205,7 +211,7 @@ module "inference_image" {
   cluster_name   = aws_ecs_cluster.this.name
   image          = "${module.ecr.repository_urls[local.ecr_repo_names.image]}:${var.image_tag}"
   cpu            = local.inference_cpu
-  memory         = local.inference_memory
+  memory         = local.inference_image_memory
   container_port = 8002
 
   environment = {
