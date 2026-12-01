@@ -28,6 +28,7 @@ def _load_backend() -> ModelBackend:
         model_path=settings.model_path,
         tokenizer_path=settings.tokenizer_path,
         model_version=settings.model_version,
+        intra_op_threads=settings.onnx_intra_op_threads,
     )
 
 
