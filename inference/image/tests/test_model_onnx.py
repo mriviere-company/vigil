@@ -89,3 +89,45 @@ def test_scores_within_unit_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     scores = model.predict(_png_bytes())
 
     assert 0.0 <= scores["nsfw"] <= 1.0
+
+
+def _captured_session_options(monkeypatch: pytest.MonkeyPatch, threads: int) -> Any:
+    captured: dict[str, Any] = {}
+
+    def fake_session(*_args: Any, **kwargs: Any) -> _FakeSession:
+        captured.update(kwargs)
+        return _FakeSession(logits=[[0.0, 0.0]])
+
+    monkeypatch.setattr("app.model.InferenceSession", fake_session)
+    OnnxModel(model_path="/fake/model.onnx", model_version="v1", intra_op_threads=threads)
+    return captured["sess_options"]
+
+
+def test_thread_count_reaches_session_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On a fractional vCPU (Fargate 0.5) onnxruntime's one-thread-per-core
+    # default oversubscribes the CPU quota; ONNX_INTRA_OP_THREADS pins it.
+    options = _captured_session_options(monkeypatch, threads=1)
+
+    assert options.intra_op_num_threads == 1
+    assert options.inter_op_num_threads == 1
+
+
+def test_zero_threads_keeps_onnxruntime_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    options = _captured_session_options(monkeypatch, threads=0)
+
+    assert options.intra_op_num_threads == 0  # 0 = let onnxruntime decide
+    assert options.inter_op_num_threads == 0
+
+
+def test_thread_setting_is_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import main
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(main, "OnnxModel", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setenv("MODEL_BACKEND", "onnx")
+    monkeypatch.setenv("MODEL_PATH", "/fake/model.onnx")
+    monkeypatch.setenv("ONNX_INTRA_OP_THREADS", "1")
+
+    main._load_backend()
+
+    assert captured["intra_op_threads"] == 1

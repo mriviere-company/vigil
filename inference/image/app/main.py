@@ -31,7 +31,11 @@ def _load_backend() -> ModelBackend:
 
     if not settings.model_path:
         raise ValueError("MODEL_PATH is required when MODEL_BACKEND=onnx")
-    return OnnxModel(model_path=settings.model_path, model_version=settings.model_version)
+    return OnnxModel(
+        model_path=settings.model_path,
+        model_version=settings.model_version,
+        intra_op_threads=settings.onnx_intra_op_threads,
+    )
 
 
 app = FastAPI(lifespan=make_lifespan(_load_backend))

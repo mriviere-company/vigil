@@ -17,7 +17,7 @@ import io
 from typing import Protocol
 
 import numpy as np
-from onnxruntime import InferenceSession
+from onnxruntime import InferenceSession, SessionOptions
 from PIL import Image
 
 
@@ -73,9 +73,13 @@ class OnnxModel:
     _STD = np.array([0.5, 0.5, 0.5], dtype=np.float32)
     _NSFW_LABEL_INDEX = 1  # id2label: {0: "normal", 1: "nsfw"}
 
-    def __init__(self, model_path: str, model_version: str) -> None:
+    def __init__(self, model_path: str, model_version: str, intra_op_threads: int = 0) -> None:
         self.model_version = model_version
-        self._session = InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self._session = InferenceSession(
+            model_path,
+            sess_options=_session_options(intra_op_threads),
+            providers=["CPUExecutionProvider"],
+        )
         self._input_name = self._session.get_inputs()[0].name
 
     def predict(self, image: bytes) -> dict[str, float]:
@@ -104,3 +108,15 @@ class OnnxModel:
         shifted = logits - np.max(logits)
         exp = np.exp(shifted)
         return exp / exp.sum()
+
+
+def _session_options(intra_op_threads: int) -> SessionOptions:
+    """0 keeps onnxruntime's default (one thread per visible core). On a
+    fractional vCPU (Fargate 0.5) those threads fight over the CPU quota,
+    so the deployment pins it to 1 (ONNX_INTRA_OP_THREADS). Same few lines
+    as the text service: common/ does not depend on onnxruntime."""
+    options = SessionOptions()
+    if intra_op_threads > 0:
+        options.intra_op_num_threads = intra_op_threads
+        options.inter_op_num_threads = intra_op_threads
+    return options

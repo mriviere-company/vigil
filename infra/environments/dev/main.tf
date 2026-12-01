@@ -133,6 +133,9 @@ module "gateway" {
   environment = {
     TEXT_SERVICE_URL  = local.text_service_url
     IMAGE_SERVICE_URL = local.image_service_url
+    # Per-attempt timeout to inference (default 2s): a 10,000-character text
+    # takes ~1.7 s to score at 0.5 vCPU, too close to 2s (timeout + retry).
+    TOTAL_TIMEOUT = "5s"
   }
   environment_sensitive = {
     API_KEYS = var.api_keys
@@ -175,6 +178,9 @@ module "inference_text" {
 
   environment = {
     MODEL_BACKEND = var.model_backend
+    # onnxruntime defaults to one thread per visible core, oversubscribing
+    # 0.5 vCPU: 1 thread scored 9,000 chars in 1.6 s vs 3.8 s (measured).
+    ONNX_INTRA_OP_THREADS = "1"
   }
 
   # Mirrors the HEALTHCHECK already baked into inference/text/Dockerfile
@@ -216,6 +222,9 @@ module "inference_image" {
 
   environment = {
     MODEL_BACKEND = var.model_backend
+    # Same as inference_text: onnxruntime's one-thread-per-core default
+    # oversubscribes 0.5 vCPU (text: 1.6 s vs 3.8 s for 9,000 chars).
+    ONNX_INTRA_OP_THREADS = "1"
   }
 
   # Mirrors the HEALTHCHECK baked into inference/image/Dockerfile.
