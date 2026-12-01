@@ -27,6 +27,9 @@ from huggingface_hub import hf_hub_download
 
 REPO_ID = "onnx-community/nsfw_image_detection-ONNX"
 MODEL_FILENAME = "onnx/model_quantized.onnx"
+# Pinned commit so rebuilds reproduce the same weights even if the repo is
+# updated (same discipline as MODEL_REVISION in text/scripts/fetch_model.py).
+MODEL_REVISION = "1ceb3c7fe1e9f3f2507e6df577437f23a9149fd5"
 
 
 def main() -> None:
@@ -34,7 +37,10 @@ def main() -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
 
     model_path = hf_hub_download(
-        repo_id=REPO_ID, filename=MODEL_FILENAME, local_dir=str(target_dir)
+        repo_id=REPO_ID,
+        revision=MODEL_REVISION,
+        filename=MODEL_FILENAME,
+        local_dir=str(target_dir),
     )
 
     print(f"model: {model_path}")

@@ -1,0 +1,17 @@
+# Per-Dockerfile ignore file (BuildKit): takes precedence over .dockerignore for
+# builds with -f image/Dockerfile. Same as the shared one, except image/scripts/ is
+# kept in the context because the Dockerfile's `model` stage runs
+# image/scripts/fetch_model.py. Keep in sync with .dockerignore.
+**/.venv/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/models/
+common/tests/
+common/uv.lock
+text/tests/
+text/scripts/
+image/tests/
+.git/

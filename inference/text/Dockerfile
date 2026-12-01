@@ -7,19 +7,42 @@
 # `dockerfile: text/Dockerfile` (the image service's Dockerfile mirrors this
 # with `dockerfile: image/Dockerfile`).
 #
-# Multi-stage build, target: runtime image < 800 MB (CLAUDE.md "Containers"
-# standard / PLAN.md Phase 1 acceptance criteria). Docker is not available on
-# this dev host, so this build/size has NOT been verified locally — CI
-# (Phase 6) builds this image and runs Trivy against it; treat that as the
-# first real verification.
+# Multi-stage build. Stages:
+#   model         throwaway: exports + int8-quantizes the real model (torch &
+#                 optimum live here only, never in a runtime stage)
+#   builder       runtime venv (onnxruntime + tokenizers, no torch)
+#   runtime-stub  app only, MODEL_BACKEND=stub: tiny and instant, for fast
+#                 dev/CI where deterministic fake scores are enough
+#   runtime       DEFAULT target (last stage): runtime-stub + the baked-in model,
+#                 MODEL_BACKEND=onnx. `docker run` gives real verdicts with
+#                 zero extra steps (no volume, no download at start-up).
+# Image size is measured and must stay < 800 MB (CLAUDE.md "Containers"
+# standard). The model adds ~290 MB (int8 XLM-R weights + 17 MB tokenizer);
+# the fp32 export (~1.1 GB) is NOT copied out of the model stage.
 #
-# Model weights are intentionally NOT baked into the image: OnnxModel reads
-# MODEL_PATH/TOKENIZER_PATH from a volume mounted (or otherwise provided) at
-# deploy time, fetched separately via scripts/fetch_model.py. Baking a ~100MB+
-# model into every image build would blow the size budget and the image
-# cache for no benefit.
+# The model stage is independent of app code, so editing app/ never re-runs
+# the (slow, network-bound) export; it only re-runs if pyproject.toml,
+# uv.lock or scripts/fetch_model.py change.
 
-FROM python:3.15-slim AS builder
+# Python 3.12 everywhere (the project standard): onnxruntime publishes no
+# wheel for 3.15 yet, so the newest python:*-slim cannot run the service.
+FROM python:3.12-slim AS model
+
+COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /uvx /usr/local/bin/
+
+WORKDIR /build
+COPY text/pyproject.toml text/uv.lock ./
+# --only-group export: just the export tooling (torch from the CPU index per
+# uv.lock) — not the project or vigil-common, which the script does not need.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --only-group export
+COPY text/scripts/fetch_model.py ./scripts/fetch_model.py
+# Writes /build/models/{onnx/model.onnx,onnx/model_quantized.onnx,tokenizer.json}
+# at the pinned MODEL_REVISION and fails if the int8 sanity check drifts.
+RUN --mount=type=cache,target=/root/.cache/huggingface \
+    .venv/bin/python scripts/fetch_model.py
+
+FROM python:3.12-slim AS builder
 
 # Pin uv's own image (matches the version used in local dev) rather than
 # `:latest`, for reproducible builds.
@@ -48,7 +71,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY text/app ./app
 
-FROM python:3.15-slim AS runtime
+FROM python:3.12-slim AS runtime-stub
 
 # Never run the service as root.
 RUN groupadd --system app \
@@ -77,3 +100,16 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+
+# Default target: the stub image plus real weights. Own stage so
+# `--target runtime-stub` stays model-free. Files are root-owned and
+# world-readable (read-only for the non-root `app` user, which is all it
+# needs); paths are absolute so they do not depend on the working directory.
+FROM runtime-stub AS runtime
+
+COPY --from=model /build/models/onnx/model_quantized.onnx /app/models/onnx/model_quantized.onnx
+COPY --from=model /build/models/tokenizer.json /app/models/tokenizer.json
+
+ENV MODEL_BACKEND=onnx \
+    MODEL_PATH=/app/models/onnx/model_quantized.onnx \
+    TOKENIZER_PATH=/app/models/tokenizer.json
