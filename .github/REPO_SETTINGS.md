@@ -47,6 +47,8 @@ Variables tab (non-secret, visible in logs — fine for a role ARN/region):
 | Name | Example value | Notes |
 |---|---|---|
 | `AWS_DEPLOY_ROLE_ARN` | `arn:aws:iam::123456789012:role/vigil-api-github-deploy` | IAM role assumed via OIDC (see §5). Required — `deploy.yml` has no fallback. |
+| `TF_STATE_BUCKET` | `vigil-tfstate-123456789012-ca-central-1` | Required. S3 state bucket printed by `infra/scripts/bootstrap-backend.sh`; `deploy.yml` fails early if it is unset. |
+| `ACM_CERTIFICATE_ARN` | `arn:aws:acm:ca-central-1:123456789012:certificate/...` | Optional. Enables HTTPS on the ALB (passed as `certificate_arn`); unset means HTTP only. |
 | `AWS_REGION` | `ca-central-1` | Optional; `deploy.yml` defaults to `ca-central-1` if unset (`vars.AWS_REGION \|\| 'ca-central-1'`). |
 
 Secrets tab:

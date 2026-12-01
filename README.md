@@ -8,8 +8,10 @@ content-moderation API where you send text or an image and get back
 breakdown, in under 200 ms at p95. The ML is deliberately off-the-shelf; the
 engineering — a resilient Go gateway in front of two Python inference
 services, wired for observability, cost control, and infrastructure-as-code —
-is the point. It is not offered as a product or service; it exists to show
-production serving done properly, end to end.
+is the point. It is not sold as a product or service; it exists to show
+production serving done properly, end to end. It is free to reuse under the
+MIT licence, as-is, with no warranty or support commitment (issues are
+welcome).
 
 ## At a glance
 
@@ -32,7 +34,7 @@ listed under [Limitations & next steps](#limitations--next-steps).
 | French toxicity detection after the model swap | **ROC-AUC 0.783 → 0.983** (F1 0.14 → 0.93), English held (0.990 → 0.995) | [`benchmarks/`](benchmarks/README.md) |
 | int8 quantization (single-thread CPU) | p95 **64.8 ms** vs 108.4 ms in fp32 | [`benchmarks/results/fr_en_benchmark.json`](benchmarks/results/fr_en_benchmark.json) |
 | AWS stack (Terraform) | 61 resources, apply 4 min 20 s, destroy 3 min 02 s | [`infra/README.md`](infra/README.md) |
-| Running cost (dev, Fargate Spot) | ~$0.09/hour, **~$0.002 per 1,000 inferences** | [Cost](#cost-) |
+| Running cost (dev, Fargate Spot) | ~$0.09/hour (~$68/month), **~$0.002 per 1,000 inferences** at ~12 req/s | [Cost](#cost-) |
 | Tests | 107 Go test functions (race detector on), 72 pytest tests, ≥ 80 % coverage gate on `gateway/internal/` | [`ci.yml`](.github/workflows/ci.yml) |
 
 **Skills demonstrated, with evidence**
@@ -66,6 +68,7 @@ CloudWatch, S3, IAM, Budgets), GitHub Actions, GHCR.
 | [`loadtest/k6/`](loadtest/k6) | Ramp and burst load tests |
 | [`monitoring/`](monitoring) | Prometheus config and Grafana dashboard |
 | [`docs/api.md`](docs/api.md) | API contract (source of truth) |
+| [`deploy/`](deploy) | Caddy config for the optional automatic-HTTPS profile of the quickstart compose file |
 | [`PLAN.md`](PLAN.md) | Original execution plan and design decisions (French) |
 | [`llms.txt`](llms.txt) | Short index of this repository for AI assistants |
 
@@ -243,22 +246,35 @@ runs ~5–10% higher. Full breakdown in [`infra/README.md`](infra/README.md).
 
 | Scenario | NAT GW | ALB | Fargate (3 tasks, min) | Logs + ECR | **Total/mo** | **Total/hr** |
 |---|---|---|---|---|---|---|
-| On-demand FARGATE, 24/7 (baseline) | ~$33 | ~$18 | ~$45 | ~$3 | **~$100** | **~$0.13** |
-| **FARGATE_SPOT + NAT** (dev default) | ~$33 | ~$18 | ~$13 | ~$3 | **~$67** | **~$0.09** |
-| FARGATE_SPOT, public subnets, no NAT (future option, not built) | $0 | ~$18 | ~$13 | ~$3 | **~$34** | **~$0.05** |
+| On-demand FARGATE, 24/7 (baseline) | ~$33 | ~$18 | ~$48 | ~$3 | **~$102** | **~$0.14** |
+| **FARGATE_SPOT + NAT** (dev default) | ~$33 | ~$18 | ~$14 | ~$3 | **~$68** | **~$0.09** |
+| FARGATE_SPOT, public subnets, no NAT (future option, not built) | $0 | ~$18 | ~$14 | ~$3 | **~$35** | **~$0.05** |
 
 Fargate compute is the gateway (0.25 vCPU / 512 MB) plus two inference services
-(0.5 vCPU / 1 GB each) at min capacity; scaling out raises only that line, not
+(0.5 vCPU each; 2 GB for text, measured ~700 MiB steady and ~830 MiB at startup, 1 GB for image) at min capacity; scaling out raises only that line, not
 the fixed NAT/ALB costs. Further levers exist but are not implemented here:
 replacing the ALB with an API Gateway HTTP API, or scale-to-zero when idle —
 both would push the running cost lower still.
 
 **Unit economics.** At the ~12 req/s sustained rate of the ramp test, the dev
-stack (~$0.09/hr on Spot) works out to roughly $0.002 per 1,000 inferences —
-two to three orders of magnitude below typical per-request commercial moderation
-APIs, which price on the order of $1–2 per 1,000. The self-hosted case is a cost
-argument as much as a control one, and *"the infra rebuilds in minutes"* is
-itself the demonstration that the IaC works.
+stack (~$0.09/hr on Spot) works out to roughly $0.002 per 1,000 inferences
+(~$0.094 / 43,200 requests per hour). But the stack costs about $68/month
+whatever the traffic, so that figure only holds under sustained load. Public
+list prices for comparison:
+
+| Service | Price | Per 1,000 short texts / images |
+|---|---|---|
+| Google Cloud Natural Language, text moderation | $0.0005 per 100-character unit after 50K free characters ([pricing](https://cloud.google.com/natural-language/pricing)) | ≈ $0.50 |
+| AWS Comprehend, toxicity detection | ≈ $0.0001 per 100-character unit, 300-character minimum ([pricing](https://aws.amazon.com/comprehend/pricing)) | ≈ $0.30 |
+| AWS Rekognition, image moderation | ≈ $0.001 per image ([pricing](https://aws.amazon.com/rekognition/pricing/)) | ≈ $1 |
+| OpenAI moderation endpoint | free for API users (content goes to a third party) | $0 |
+
+Below roughly 150,000–200,000 requests a month, a commercial text API is
+cheaper than running this stack. At 10 million short texts a month, Google
+would be about $5,000 and AWS Comprehend about $2,000 (its unit price halves
+past the first 10 million units), against the same fixed
+~$70 here. The case for self-hosting is volume, data control and the
+demonstration that *"the infra rebuilds in minutes"*, not low traffic.
 
 ## Failure modes 🛡️
 
@@ -280,56 +296,67 @@ restarted the service, and observed the next probe close the circuit. The
 
 ## Run it 🚀
 
-**Quickstart (prebuilt images, no build, no model download).** Pulls the
-gateway plus both inference services (stub backend) straight from GHCR —
-these images are published by CI on every green push to `main` (see the
-`publish` job in [`ci.yml`](.github/workflows/ci.yml)):
+**What it detects.** Text: toxicity, with a multilingual model trained on
+English, French, Spanish, Italian, Portuguese, Turkish and Russian (see
+[`benchmarks/README.md`](benchmarks/README.md) for measured quality; only
+French and English were benchmarked). Images: NSFW. The `spam` (text) and
+`violence` (image) scores always return `0.0`.
+
+**1. Try it locally (no build).** Pulls the gateway and both inference
+services from GHCR, with the real models baked in (pull ~192 MB + ~174 MB
+compressed for the inference images). The gateway listens on `127.0.0.1` only:
 
 ```bash
 git clone https://github.com/mriviere-company/vigil.git && cd vigil
 docker compose -f docker-compose.quickstart.yml up -d
-```
-
-Measured (2026-07-13, from the public GHCR images on a fast connection):
-**~16 s** cold — `up` pulls the ~840 MB of images and reaches the first
-verdict; **6.5 s** warm, once the images are already on disk. The pull is the
-variable part, so your cold number tracks your bandwidth.
-
-Then exercise it with the dev keys (`dev-free`, `dev-pro`):
-
-```bash
 curl -sS -X POST http://localhost:8080/v1/moderate/text \
   -H "X-API-Key: dev-free" -H "Content-Type: application/json" \
   -d '{"content": "hello world"}'
 ```
 
-**From source (needs Docker).** Builds all 3 images locally and also brings
-up Prometheus and Grafana:
+The dev keys (`dev-free`, `dev-pro`) are a localhost-only fallback. (The
+earlier "~16 s cold / 6.5 s warm" start-up figures were measured with the old
+stub images, which were much smaller; they no longer apply.)
+
+**2. Run it on your own server.** Set your own keys and, for HTTPS, a domain
+pointing at the host; the `tls` profile adds Caddy with automatic certificates
+(`/metrics` is blocked):
 
 ```bash
-git clone https://github.com/mriviere-company/vigil.git && cd vigil
-make up          # docker compose up -d --build
+export API_KEYS="<free-key>:free,<pro-key>:pro"
+export VIGIL_DOMAIN=moderation.example.com
+docker compose -f docker-compose.quickstart.yml --profile tls up -d
 ```
 
-`make load-test` runs the k6 ramp against the running stack; `make down` tears
-it all down. Grafana is at `http://localhost:3000`, Prometheus at `:9090`.
+`VIGIL_BIND_ADDR` / `VIGIL_PORT` change the gateway binding and `VIGIL_TAG`
+pins an image version. The inference services are not published to the host.
+The Let's Encrypt path is not tested in CI (the profile was verified on
+localhost only).
 
-**AWS (ECS Fargate).** Deploy on demand, destroy after — three steps, detailed
-(with the required image-build/push commands) in [`infra/README.md`](infra/README.md):
+**3. Deploy to your own AWS account (ECS Fargate).** Deploy on demand, destroy
+after:
 
 ```bash
-./infra/scripts/bootstrap-backend.sh              # once ever: S3 state bucket (native lockfile)
-export TF_VAR_api_keys="<free-key>:free,<pro-key>:pro"   # your own keys, never committed
-cd infra/environments/dev && terraform apply      # or: gh workflow run deploy.yml -f action=apply
-terraform destroy                                 # always, at end of session
+./infra/scripts/bootstrap-backend.sh   # once: creates vigil-tfstate-<account>-<region>, writes backend.hcl
+export TF_VAR_api_keys="<free-key>:free,<pro-key>:pro"   # never committed
+cd infra/environments/dev && terraform init -backend-config=backend.hcl && terraform apply
+terraform destroy                      # always, at end of session
 ```
 
-The [`deploy.yml`](.github/workflows/deploy.yml) workflow runs the same
-apply/destroy via `workflow_dispatch` with OIDC — no long-lived AWS keys.
+Optional HTTPS on the ALB: set `certificate_arn` to an ACM certificate. For
+the [`deploy.yml`](.github/workflows/deploy.yml) workflow (OIDC, no long-lived
+AWS keys) set the repository variables `TF_STATE_BUCKET` and
+`AWS_DEPLOY_ROLE_ARN` (optional: `AWS_REGION`, `ACM_CERTIFICATE_ARN`) and the
+`VIGIL_API_KEYS` secret. Details, image build/push and variables:
+[`infra/README.md`](infra/README.md) and
+[`.github/REPO_SETTINGS.md`](.github/REPO_SETTINGS.md).
 
-> **Note:** `make up` requires a running Docker daemon. The gateway alone builds
-> and runs without it (`make build && ./bin/gateway`); the inference services
-> run under `uv`.
+**From source (needs Docker).** `make up` builds the images locally, real
+models included (the text model export takes a couple of minutes the first
+time, then stays cached; `INFERENCE_TARGET=runtime-stub make up` skips the
+models for fast development builds), and adds Prometheus and Grafana;
+`make load-test` runs the k6 ramp and `make down` tears it down. Grafana is at
+`http://localhost:3000`, Prometheus at `:9090`.
 
 ## Limitations & next steps
 
@@ -339,15 +366,18 @@ Honest scope boundaries, most documented inline in the code:
   next step. Consequently monthly quotas are in-memory counters that reset on
   restart — only the per-second rate + burst are actually enforced across
   restarts.
-- **HTTP-only ALB**, no domain or ACM certificate. Don't send real secrets
-  through it; TLS/ACM is the obvious follow-up.
+- **ALB HTTPS is optional** (`certificate_arn`); without it the ALB serves
+  plain HTTP, so don't send real secrets through it. The Caddy / Let's Encrypt
+  path of the quickstart is not tested in CI.
 - **Models are off-the-shelf**, not fine-tuned — the ML is intentionally not the
   focus. The text model emits toxicity only, so `spam` (text) and `violence`
   (image) scores currently return `0.0`; a second model per signal is the
   documented extension point in `inference/*/app/model.py`.
-- **ECS runs the stub backend by default** in the dev tfvars; baking the ONNX
-  models into the images (or loading them from S3 via a scoped task role) is the
-  next infrastructure step.
+- **Long texts are scored by windows**: inputs over 512 tokens are split into
+  512-token windows (128 overlap) and the max score wins (~10,000 characters
+  ≈ 5 windows ≈ 0.5 s on CPU). A single mildly toxic sentence buried in ~9,000
+  characters of benign text can still score ~0.55 (flagged, not rejected);
+  clear abusive passages score 0.92–0.97.
 - **Grafana screenshots are pending** a Docker host; the dashboard is
   provisioned and committed under `monitoring/`.
 - **The AWS environment is deployed on demand, not left running.** The first

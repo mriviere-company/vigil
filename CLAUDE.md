@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-All eight phases of `PLAN.md` (0 → 7) are delivered: the gateway, both inference services, the local stack with load tests, the Terraform infrastructure, CI/CD and the portfolio README. **`README.md` describes what ships and what was measured; `PLAN.md` (in French) stays the design record** — the original execution plan, its acceptance criteria and its decisions. New work follows the same discipline: plan first, then verify acceptance criteria before moving on.
+All eight phases of `PLAN.md` (0 → 7) are delivered, followed by a "ready to use" pass: real ONNX models baked into the inference images (default `MODEL_BACKEND=onnx`, `runtime-stub` kept for dev), a safe-by-default `docker-compose.quickstart.yml` with optional Caddy HTTPS, Terraform that works in any AWS account (partial S3 backend, optional ALB HTTPS), and windowed scoring of long texts. The repo is MIT and free to reuse, but remains a personal skills project, provided as-is. The delivered phases are: the gateway, both inference services, the local stack with load tests, the Terraform infrastructure, CI/CD and the portfolio README. **`README.md` describes what ships and what was measured; `PLAN.md` (in French) stays the design record** — the original execution plan, its acceptance criteria and its decisions. New work follows the same discipline: plan first, then verify acceptance criteria before moving on.
 
 Naming note: the product and this public repository are `vigil`. It was developed in a private repository (`vigil-api`) and published here as a sanitized single-commit snapshot; "ModGuard" was the working codename until 2026-07-12.
 
@@ -49,13 +49,13 @@ Testing requirements:
 - Go: no `utils` package; wrap errors (`fmt.Errorf("...: %w", err)`); propagate `context.Context` everywhere; no mutable globals.
 - Python: type hints everywhere; Pydantic at every I/O boundary.
 - Config: 12-factor, everything via env vars with sane local defaults; `.env.example` provided.
-- Containers: multi-stage builds, non-root. Gateway targets `gcr.io/distroless/static` with a static binary < 20 MB; Python images < 800 MB with HEALTHCHECK.
+- Containers: multi-stage builds, non-root. Inference images stay on `python:3.12-slim` (3.15 could not build; Dependabot minor bumps are ignored). Gateway targets `gcr.io/distroless/static` with a static binary < 20 MB; Python images < 800 MB with HEALTHCHECK.
 - Each implemented design pattern (circuit breaker, token bucket, backpressure, graceful shutdown) gets a short header comment explaining the choice — it's interview material.
 
 ## AWS cost guardrails (PLAN.md §7)
 
 - **Run `terraform destroy` at the end of every work session** (in `infra/environments/dev/`) — a single NAT gateway costs ~$32/month if left running. **Exception: never destroy `infra/environments/guardrails/`** — it holds the persistent budgets + circuit breaker (see `infra/README.md`, "Cost guardrails").
-- Minimal Fargate sizing: 0.25 vCPU / 512 MB (gateway), 0.5 vCPU / 1 GB (inference); min 1 / max 3 tasks.
+- Minimal Fargate sizing: 0.25 vCPU / 512 MB (gateway), 0.5 vCPU / 2 GB (text inference, measured ~700 MiB steady, ~830 MiB startup peak) and 1 GB (image inference); min 1 / max 3 tasks.
 - One NAT gateway total (documented cost trade-off vs one per AZ).
 
 ## Secrets and account-specific values (public repository)

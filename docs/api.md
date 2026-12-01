@@ -49,6 +49,10 @@ always returns 202 regardless of `BACKPRESSURE_MODE`.
 **Errors:**
 401 / 429 / 400 with normalized error body
 
+**Long inputs:** texts over 512 tokens are scored in 512-token windows
+(128-token overlap) and the highest score wins; the response shape is
+unchanged. About 10,000 characters is roughly 5 windows (~0.5 s on CPU).
+
 ### POST /v1/moderate/image
 Moderate image content.
 

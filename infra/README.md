@@ -55,12 +55,12 @@ client --HTTP:80--> ALB   (HTTPS:443 + 80->443 redirect when certificate_arn is 
 
 | Scenario | NAT GW | ALB | Fargate compute (3 tasks, min capacity) | Logs + ECR | **Total/mo** | **Total/hr** |
 |---|---|---|---|---|---|---|
-| On-demand FARGATE, 24/7 (baseline, not this repo's default) | ~$33 | ~$18 | ~$45 | ~$3 | **~$99** (~$100) | **~$0.13** |
-| **FARGATE_SPOT + NAT (this repo's dev default)** | ~$33 | ~$18 | ~$13 | ~$3 | **~$67** | **~$0.09** |
-| FARGATE_SPOT + public subnets, no NAT (documented future option, **not implemented**) | $0 | ~$18 | ~$13 | ~$3 | **~$34** (~$33) | **~$0.05** |
+| On-demand FARGATE, 24/7 (baseline, not this repo's default) | ~$33 | ~$18 | ~$48 | ~$3 | **~$102** | **~$0.14** |
+| **FARGATE_SPOT + NAT (this repo's dev default)** | ~$33 | ~$18 | ~$14 | ~$3 | **~$68** | **~$0.09** |
+| FARGATE_SPOT + public subnets, no NAT (documented future option, **not implemented**) | $0 | ~$18 | ~$14 | ~$3 | **~$35** | **~$0.05** |
 
 Compute assumes min capacity (1 task per service, no autoscale-out): gateway
-0.25 vCPU/512MB + 2× inference 0.5 vCPU/1GB, at Fargate on-demand pricing
+0.25 vCPU/512MB + inference-text 0.5 vCPU/2GB (measured ~700 MiB steady, ~830 MiB startup peak with the real model) + inference-image 0.5 vCPU/1GB, at Fargate on-demand pricing
 ($0.04048/vCPU-hr + $0.004445/GB-hr) or its ~30%-of-on-demand Spot price.
 Scaling out (up to 3 tasks/service under load) raises the compute line
 proportionally — the NAT/ALB fixed costs don't change.
@@ -254,7 +254,7 @@ designed behavior, not a failure.
 |---|---|---|
 | `capacity_provider` | `FARGATE` (module) / `FARGATE_SPOT` (`dev.auto.tfvars`) | Cost lever, see above. |
 | `api_keys` | none (required) | Passed from the environment (`export TF_VAR_api_keys="<key>:free,<key>:pro"`) or `-var`, never committed (PLAN.md scope decision: keys live in config/env). `deploy.yml` reads them from the `VIGIL_API_KEYS` secret. |
-| `model_backend` | `onnx` | Real models, baked into the inference images (which set `MODEL_PATH`/`TOKENIZER_PATH`; ECS passes only `MODEL_BACKEND`). `stub` = deterministic fake scores, for a cheap infra smoke test. Memory for the inference tasks is `inference_memory` (1024 MB) in the `locals` of `environments/dev/main.tf`: raise it there if tasks are OOM-killed. |
+| `model_backend` | `onnx` | Real models, baked into the inference images (which set `MODEL_PATH`/`TOKENIZER_PATH`; ECS passes only `MODEL_BACKEND`). `stub` = deterministic fake scores, for a cheap infra smoke test. Memory is `inference_text_memory` (2048 MB) and `inference_image_memory` (1024 MB) in the `locals` of `environments/dev/main.tf`: raise them there if tasks are OOM-killed. |
 | `certificate_arn` | empty (HTTP only) | ACM certificate ARN; enables HTTPS on 443 + 80-to-443 redirect, see "Optional HTTPS". |
 | `image_tag` | `latest` | Set to a commit SHA for CI-driven deploys (Phase 6). |
 
