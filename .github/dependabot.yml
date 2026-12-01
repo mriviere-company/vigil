@@ -64,6 +64,9 @@ updates:
           - "minor"
           - "patch"
 
+  # Inference images stay on python:3.12 (project standard): the automatic
+  # bump to 3.15 could not build, onnxruntime publishing no cp315 wheel.
+  # Minor/major Python bumps are done by hand; 3.12 patches still come through.
   - package-ecosystem: "docker"
     directory: "/inference/text"
     schedule:
@@ -73,6 +76,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: "docker"
     directory: "/inference/image"
@@ -83,6 +89,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   # This repo's own CI/CD workflow actions.
   - package-ecosystem: "github-actions"
