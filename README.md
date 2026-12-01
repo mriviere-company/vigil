@@ -373,11 +373,17 @@ Honest scope boundaries, most documented inline in the code:
   focus. The text model emits toxicity only, so `spam` (text) and `violence`
   (image) scores currently return `0.0`; a second model per signal is the
   documented extension point in `inference/*/app/model.py`.
-- **Long texts are scored by windows**: inputs over 512 tokens are split into
-  512-token windows (128 overlap) and the max score wins (~10,000 characters
-  ≈ 5 windows ≈ 0.5 s on CPU). A single mildly toxic sentence buried in ~9,000
-  characters of benign text can still score ~0.55 (flagged, not rejected);
-  clear abusive passages score 0.92–0.97.
+- **Long texts are scored sentence by sentence**: the model scores a sequence
+  as a whole, so benign context dilutes a single toxic sentence (a threat
+  scoring 0.98 alone fell to 0.46 after ~1,500 benign characters). Texts over
+  128 tokens are split into sentence chunks of at most 64 tokens, also scored
+  whole when they fit in 512 tokens, and the max wins: the same threat now
+  scores 0.96–0.98 anywhere in a 10,000-character text, while 9,000 benign
+  characters stay at 0.0004. Measured at 0.5 vCPU with one onnxruntime thread:
+  ~1.7 s for 10,000 characters, hence the 5 s gateway timeout on AWS. Limits:
+  a toxic phrase fused with unpunctuated text scores lower (0.79 in one test),
+  scores shift slightly with batching (int8 model), and pathological input
+  (10,000 emoji) takes ~10 s at 0.5 vCPU, beyond that timeout.
 - **Grafana screenshots are pending** a Docker host; the dashboard is
   provisioned and committed under `monitoring/`.
 - **The AWS environment is deployed on demand, not left running.** The first

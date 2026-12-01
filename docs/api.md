@@ -49,9 +49,11 @@ always returns 202 regardless of `BACKPRESSURE_MODE`.
 **Errors:**
 401 / 429 / 400 with normalized error body
 
-**Long inputs:** texts over 512 tokens are scored in 512-token windows
-(128-token overlap) and the highest score wins; the response shape is
-unchanged. About 10,000 characters is roughly 5 windows (~0.5 s on CPU).
+**Long inputs:** texts over 128 tokens are split into sentence chunks of at
+most 64 tokens (also scored whole when they fit the model's 512 tokens) and the
+highest score wins, so one toxic sentence in a long benign text is not diluted.
+The response shape is unchanged. About 10,000 characters takes ~1.7 s on
+0.5 vCPU with one onnxruntime thread (`ONNX_INTRA_OP_THREADS=1`).
 
 ### POST /v1/moderate/image
 Moderate image content.
