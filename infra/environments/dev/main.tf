@@ -43,6 +43,7 @@ module "network" {
   vpc_cidr             = var.vpc_cidr
   public_subnet_cidrs  = var.public_subnet_cidrs
   private_subnet_cidrs = var.private_subnet_cidrs
+  enable_https         = var.certificate_arn != ""
   tags                 = local.tags
 }
 
@@ -62,6 +63,7 @@ module "alb" {
   alb_security_group_id = module.network.alb_security_group_id
   target_port           = 8080
   health_check_path     = "/v1/health"
+  certificate_arn       = var.certificate_arn
 
   tags = local.tags
 }
@@ -147,14 +149,14 @@ module "gateway" {
 
 # --- Inference: text ----------------------------------------------------
 #
-# MODEL_BACKEND=stub is the dev default and, in practice, the only mode
-# this Fargate environment exercises: real-model serving
-# (MODEL_BACKEND=onnx) needs MODEL_PATH/TOKENIZER_PATH resolvable at
-# container startup, which on Fargate means either baking ~100MB+ of ONNX
-# weights into the image (blows the <800MB budget and the layer cache) or
-# fetching them from S3 at boot (needs its own task IAM role + a startup
-# latency budget). Both are out of scope for this dev environment — see
-# the ecs-service module's comment on why no task role exists yet.
+# MODEL_BACKEND=onnx is the dev default: the inference images bake the real
+# ONNX model + tokenizer in at build time and set MODEL_PATH/TOKENIZER_PATH
+# (absolute paths inside the image) themselves, so ECS only has to pass
+# MODEL_BACKEND — no S3 fetch at boot, no task IAM role. Real models need
+# memory: if tasks get OOM-killed, raise local.inference_memory above
+# (Fargate pairs 0.5 vCPU with 1-4 GB; 2048 is the next step up). Set
+# model_backend = "stub" for a near-free smoke test with the deterministic
+# StubModel (no model load, much lower memory/startup).
 module "inference_text" {
   source = "../../modules/ecs-service"
 
@@ -177,6 +179,9 @@ module "inference_text" {
       "CMD", "python", "-c",
       "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"
     ]
+    # Loading the baked-in ONNX model takes longer than the stub's instant
+    # start: don't count failures during the first minute.
+    start_period = 60
   }
 
   capacity_provider = var.capacity_provider
@@ -192,7 +197,7 @@ module "inference_text" {
 }
 
 # --- Inference: image -----------------------------------------------------
-# Same MODEL_BACKEND=stub scope decision as inference-text above.
+# Same MODEL_BACKEND handling as inference-text above (model baked into the image).
 module "inference_image" {
   source = "../../modules/ecs-service"
 
@@ -213,6 +218,9 @@ module "inference_image" {
       "CMD", "python", "-c",
       "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"
     ]
+    # Loading the baked-in ONNX model takes longer than the stub's instant
+    # start: don't count failures during the first minute.
+    start_period = 60
   }
 
   capacity_provider = var.capacity_provider

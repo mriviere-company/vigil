@@ -10,7 +10,7 @@ infra/
 ├── modules/
 │   ├── network/       # VPC, subnets, NAT, route tables, security groups
 │   ├── ecs-service/   # generic Fargate service — instantiated 3x
-│   ├── alb/           # ALB, HTTP listener, /metrics block rule, p95 alarm
+│   ├── alb/           # ALB, HTTP (+ optional HTTPS) listener, /metrics block rule, p95 alarm
 │   └── ecr/           # ECR repo(s) + keep-last-5 lifecycle policy
 ├── environments/dev/  # composes the four modules into the dev stack
 ├── scripts/bootstrap-backend.sh
@@ -26,7 +26,8 @@ No service-specific resource blocks are copy-pasted between the three.
 ## Architecture at a glance
 
 ```
-client --HTTP:80--> ALB --:8080--> gateway (Fargate, private subnet)
+client --HTTP:80--> ALB   (HTTPS:443 + 80->443 redirect when certificate_arn is set)
+        --:8080--> gateway (Fargate, private subnet)
                                       |  Cloud Map: text.vigil.local:8001
                                       |  Cloud Map: image.vigil.local:8002
                                       v
@@ -37,7 +38,7 @@ client --HTTP:80--> ALB --:8080--> gateway (Fargate, private subnet)
   ahead of the default forward) — Prometheus metrics are never reachable
   from outside the VPC (PLAN.md §3).
 - **Security groups** are the real segmentation boundary: ALB SG accepts
-  80 from anywhere; gateway SG accepts 8080 *only* from the ALB SG;
+  80 (and 443 when HTTPS is enabled) from anywhere; gateway SG accepts 8080 *only* from the ALB SG;
   inference SG accepts 8001/8002 *only* from the gateway SG. Egress is
   scoped per hop too (each rule commented in `modules/network/main.tf`):
   tcp/443 out for ECR pulls + CloudWatch log delivery, DNS to the VPC
@@ -81,12 +82,29 @@ than something to build now.
 
 ## Backend: S3 with native locking
 
-`environments/dev/backend.tf` points at a fixed S3 bucket (backend blocks
-can't reference variables, so the values are literal, not tfvars-driven)
-and uses Terraform's native S3 lockfile (`use_lockfile`, GA since 1.11) for
-state locking. **Run `scripts/bootstrap-backend.sh` once, before the first
-`terraform init`** — it creates the bucket idempotently (checks before
-creating, safe to re-run) and needs real AWS credentials.
+`environments/{dev,guardrails}/backend.tf` is a **partial** S3 backend
+config: `key`, `use_lockfile` (Terraform's native S3 lockfile, GA since
+1.11) and `encrypt` are literal, but the **bucket and region are not** — S3
+names are global and account-specific, and backend blocks can't read
+variables, so they are passed at init time from a git-ignored
+`backend.hcl` (shape: `backend.hcl.example`).
+
+**Run `scripts/bootstrap-backend.sh` once per AWS account, before the first
+`terraform init`.** It needs real AWS credentials, creates the bucket
+idempotently (checks before creating, safe to re-run: versioning, SSE,
+public-access block), writes `backend.hcl` into both environments (never
+overwriting an existing one) and prints the init command:
+
+```bash
+./infra/scripts/bootstrap-backend.sh          # bucket: vigil-tfstate-<account_id>-<region>
+cd infra/environments/dev
+terraform init -backend-config=backend.hcl
+```
+
+Overrides: `TF_STATE_BUCKET` (full bucket name) and `AWS_REGION` (default
+`ca-central-1`). The repo owner keeps their original bucket with
+`TF_STATE_BUCKET=vigil-api-tfstate-dev ./infra/scripts/bootstrap-backend.sh`.
+The `dev` and `guardrails` roots share the bucket under different keys.
 
 This project originally used the classic S3 + DynamoDB lock-table setup;
 Terraform 1.15 deprecates `dynamodb_table`, so it migrated to the native
@@ -102,14 +120,14 @@ are created by this same Terraform run, so bootstrap them first with a
 scoped apply before the full one:
 
 ```bash
-# 1. Bootstrap the backend (once, ever)
+# 1. Bootstrap the backend (once per AWS account; writes backend.hcl)
 ./infra/scripts/bootstrap-backend.sh
 
 # 2. Init + create just the ECR repos first (they must exist before images
 #    can be pushed, and before the ECS services in the full apply can pull)
 cd infra/environments/dev
 export TF_VAR_api_keys="<free-key>:free,<pro-key>:pro"   # your own keys, never committed
-terraform init
+terraform init -backend-config=backend.hcl
 terraform apply -target=module.ecr
 
 # 3. Build and push the three images (build contexts matter — see each
@@ -149,6 +167,27 @@ curl -H "X-API-Key: <free-key>" -X POST "$(terraform output -raw alb_url)/v1/mod
 # 6. ALWAYS destroy when you're done for the session
 terraform destroy
 ```
+
+**CI deploy (`.github/workflows/deploy.yml`).** The workflow needs the same
+bucket at `terraform init`: add the bucket name printed by the bootstrap
+script as the repository **variable** `TF_STATE_BUCKET` (Settings, Secrets
+and variables, Actions, Variables), next to `AWS_DEPLOY_ROLE_ARN`
+(`.github/REPO_SETTINGS.md`). It fails early with a clear message if either
+is missing. Optional variable `ACM_CERTIFICATE_ARN` turns on HTTPS (below).
+
+**Optional HTTPS.** Without a domain the ALB serves plain HTTP. If you own
+a domain: request an ACM certificate for it **in the same region** (ACM
+console or `aws acm request-certificate --domain-name api.example.com
+--validation-method DNS`), create the validation CNAME it asks for, wait
+for status `ISSUED`, then apply with
+`-var certificate_arn=arn:aws:acm:<region>:<account>:certificate/<id>`
+(or `TF_VAR_certificate_arn`, or the `ACM_CERTIFICATE_ARN` repo variable
+for CI; not in a committed tfvars). The ALB then serves 443 (TLS 1.3 policy
+with 1.2 fallback), port 80 redirects (301) to HTTPS, and `/metrics` stays
+blocked. Finally point a DNS CNAME (`api.example.com`) at the
+`alb_dns_name` output. Use your domain, not the ALB hostname: the
+certificate does not match the latter (the CI health probe skips
+verification for that reason).
 
 **`terraform destroy` must run at the end of every work session.** The
 single NAT gateway alone costs ~$32/month if left running, and the point of
@@ -215,20 +254,23 @@ designed behavior, not a failure.
 |---|---|---|
 | `capacity_provider` | `FARGATE` (module) / `FARGATE_SPOT` (`dev.auto.tfvars`) | Cost lever, see above. |
 | `api_keys` | none (required) | Passed from the environment (`export TF_VAR_api_keys="<key>:free,<key>:pro"`) or `-var`, never committed (PLAN.md scope decision: keys live in config/env). `deploy.yml` reads them from the `VIGIL_API_KEYS` secret. |
-| `model_backend` | `stub` | The only mode exercised on this Fargate dev environment — see the head comment above the inference `ecs-service` calls in `environments/dev/main.tf` for why `onnx` (real models) is out of scope here. |
+| `model_backend` | `onnx` | Real models, baked into the inference images (which set `MODEL_PATH`/`TOKENIZER_PATH`; ECS passes only `MODEL_BACKEND`). `stub` = deterministic fake scores, for a cheap infra smoke test. Memory for the inference tasks is `inference_memory` (1024 MB) in the `locals` of `environments/dev/main.tf`: raise it there if tasks are OOM-killed. |
+| `certificate_arn` | empty (HTTP only) | ACM certificate ARN; enables HTTPS on 443 + 80-to-443 redirect, see "Optional HTTPS". |
 | `image_tag` | `latest` | Set to a commit SHA for CI-driven deploys (Phase 6). |
 
 ## Limitations
 
-- **HTTP only, no ACM/domain.** No TLS in scope — see `modules/alb`'s
-  header comment. Don't send real secrets through this ALB.
+- **HTTP only by default.** HTTPS needs a domain and an ACM certificate
+  (`certificate_arn`, see "Optional HTTPS"); without it, don't send real
+  secrets through this ALB. See `modules/alb`'s header comment.
 - **API keys in plaintext env vars / Terraform state**, not Secrets
   Manager — documented scope decision (PLAN.md), see
   `modules/ecs-service`'s `environment_sensitive` variable.
 - **No task IAM role.** None of the three services call AWS APIs directly
   today; only the task *execution* role exists (ECR pull + log shipping).
-  Adding real ONNX model loading via S3 would need a scoped task role — see
-  the comment in `modules/ecs-service/main.tf`.
+  The ONNX models are baked into the images, so nothing is fetched from S3
+  at boot; fetching them instead would need a scoped task role — see the
+  comment in `modules/ecs-service/main.tf`.
 - **Real `terraform plan`/`apply`, ECR pushes, and backend bootstrap have been
   executed.** The first real deploy ran 2026-07-11 in ca-central-1 (61
   resources, `apply` 4 min 20 s — see §Deploy timing above); the three images

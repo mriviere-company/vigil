@@ -57,17 +57,32 @@ variable "model_backend" {
   type        = string
   description = <<-EOT
     MODEL_BACKEND for both inference services (inference/common's
-    CommonSettings.model_backend, Literal["stub", "onnx"]). "stub" needs no
-    model artifacts at all and is the only mode this dev environment
-    exercises on Fargate — see the head comment above the inference
-    ecs-service module calls in main.tf for why "onnx" is out of scope here.
+    CommonSettings.model_backend, Literal["stub", "onnx"]). "onnx" (default)
+    serves the real models, which the inference images bake in at build time
+    together with MODEL_PATH/TOKENIZER_PATH (so only this switch is passed
+    to ECS); it needs the memory set in local.inference_memory in main.tf.
+    "stub" is the deterministic StubModel: no model load, handy for a cheap
+    smoke test of the infrastructure.
   EOT
-  default     = "stub"
+  default     = "onnx"
 
   validation {
     condition     = contains(["stub", "onnx"], var.model_backend)
     error_message = "model_backend must be either \"stub\" or \"onnx\" (matches inference/common/vigil_common/settings.py's Literal type)."
   }
+}
+
+variable "certificate_arn" {
+  type        = string
+  description = <<-EOT
+    Optional ARN of an ACM certificate (same region as this environment) to
+    serve the ALB over HTTPS. Empty (default) = HTTP only on port 80, no
+    domain needed. When set: HTTPS on 443 forwards to the gateway, port 80
+    redirects (301) to HTTPS, and alb_url switches to https://. The ARN is
+    not a secret, but it is account-specific: pass it with
+    -var/TF_VAR_certificate_arn or an uncommitted *.auto.tfvars.
+  EOT
+  default     = ""
 }
 
 variable "api_keys" {

@@ -18,6 +18,7 @@ name_prefix = "vigil-dev"
 # needs on-demand's stronger placement guarantee.
 capacity_provider = "FARGATE_SPOT"
 
-image_tag     = "latest"
-model_backend = "stub"
+image_tag = "latest"
+# Real ONNX models, baked into the inference images (see main.tf).
+model_backend = "onnx"
 

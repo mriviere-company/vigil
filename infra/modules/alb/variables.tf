@@ -18,6 +18,23 @@ variable "alb_security_group_id" {
   description = "Security group ID attached to the ALB (from the network module)."
 }
 
+variable "certificate_arn" {
+  type        = string
+  description = "ARN of an ACM certificate (in the ALB's region) for the HTTPS listener. Empty (default) = HTTP only on port 80. When set: HTTPS on 443 forwards to the gateway and port 80 redirects (301) to HTTPS. Pair with the network module's enable_https so the ALB security group allows 443."
+  default     = ""
+
+  validation {
+    condition     = var.certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:", var.certificate_arn))
+    error_message = "certificate_arn must be empty or an ACM certificate ARN (arn:aws:acm:<region>:<account>:certificate/<id>)."
+  }
+}
+
+variable "ssl_policy" {
+  type        = string
+  description = "TLS security policy of the HTTPS listener (only used when certificate_arn is set)."
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}
+
 variable "target_port" {
   type        = number
   description = "Port the gateway container listens on; the target group forwards to this port."

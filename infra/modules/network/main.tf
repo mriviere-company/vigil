@@ -181,9 +181,22 @@ resource "aws_security_group_rule" "alb_ingress_http" {
   to_port           = var.alb_ingress_port
   protocol          = "tcp"
   cidr_blocks       = ["0.0.0.0/0"]
-  # HTTP only — no ACM certificate/domain in scope for this dev environment;
-  # see infra/README.md "Limitations".
-  description = "Public HTTP ingress (no domain/ACM in scope)"
+  # Plain HTTP by default (no certificate without a domain, see infra/README.md
+  # "Limitations"); with enable_https this port only serves the 301 redirect.
+  description = "Public HTTP ingress (redirects to HTTPS when a certificate is configured)"
+}
+
+# Only when the ALB has an HTTPS listener (certificate supplied).
+resource "aws_security_group_rule" "alb_ingress_https" {
+  count = var.enable_https ? 1 : 0
+
+  type              = "ingress"
+  security_group_id = aws_security_group.alb.id
+  from_port         = var.alb_https_port
+  to_port           = var.alb_https_port
+  protocol          = "tcp"
+  cidr_blocks       = ["0.0.0.0/0"]
+  description       = "Public HTTPS ingress"
 }
 
 resource "aws_security_group_rule" "alb_egress_to_gateway" {

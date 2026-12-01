@@ -32,8 +32,20 @@ variable "private_subnet_cidrs" {
 
 variable "alb_ingress_port" {
   type        = number
-  description = "Port the ALB security group accepts inbound traffic on. HTTP only in this scope (no ACM/domain) — see infra/README.md limitations."
+  description = "Port the ALB security group accepts inbound plain-HTTP traffic on (the forwarding listener by default; only the HTTPS redirect when enable_https is true)."
   default     = 80
+}
+
+variable "enable_https" {
+  type        = bool
+  description = "Also allow inbound HTTPS on the ALB security group (set when the ALB has a certificate / HTTPS listener)."
+  default     = false
+}
+
+variable "alb_https_port" {
+  type        = number
+  description = "Port the ALB security group accepts inbound HTTPS traffic on (only used when enable_https is true)."
+  default     = 443
 }
 
 variable "gateway_port" {

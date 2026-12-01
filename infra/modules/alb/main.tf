@@ -1,12 +1,24 @@
-# ALB module: public HTTP listener -> gateway target group only. The two
+# ALB module: public listener(s) -> gateway target group only. The two
 # inference services are never reachable from the ALB (PLAN.md §2) — they
 # sit behind Cloud Map / the gateway's security group instead (see the
 # ecs-service module's enable_service_discovery option).
 #
-# HTTP only, no ACM/listener on 443: there's no domain in scope for this
-# dev/portfolio environment. Documented as a limitation in infra/README.md
+# HTTPS is optional and off by default: a certificate needs a domain you
+# own, which a fork cannot be assumed to have. Without var.certificate_arn
+# the ALB serves plain HTTP on 80 (documented limitation in infra/README.md,
 # rather than worked around with a self-signed cert, which would just move
-# the "not really secure" problem without adding anything real.
+# the "not really secure" problem without adding anything real). With an
+# ACM certificate ARN, 443 forwards to the gateway and 80 becomes a 301
+# redirect to HTTPS.
+
+locals {
+  https_enabled = var.certificate_arn != ""
+
+  # The listener that actually forwards traffic to the gateway: HTTPS when a
+  # certificate is configured (port 80 then only redirects), else HTTP.
+  # Guard rules (/metrics block) attach to this one.
+  forwarding_listener_arn = local.https_enabled ? aws_lb_listener.https[0].arn : aws_lb_listener.http.arn
+}
 
 resource "aws_lb" "this" {
   name               = "${var.name_prefix}-alb"
@@ -47,21 +59,57 @@ resource "aws_lb_target_group" "gateway" {
   })
 }
 
-# Plain-HTTP listener is a documented, accepted limitation — HTTPS needs a
-# domain + ACM certificate, both explicitly out of scope for this dev
-# environment (PLAN.md Phase 5: "HTTP documenté comme limitation"; see
-# infra/README.md "Limitations"). Suppressed inline, next to the resource
-# it excuses, rather than via a repo-wide .trivyignore.
+# Port 80. Without a certificate this is a plain-HTTP forwarding listener —
+# a documented, accepted limitation of the default (domain-less) setup
+# (PLAN.md Phase 5: "HTTP documenté comme limitation"; see infra/README.md
+# "Limitations"). Suppressed inline, next to the resource it excuses, rather
+# than via a repo-wide .trivyignore. The suppression only matters in that
+# default case: once var.certificate_arn is set, this listener is a 301
+# redirect to HTTPS, which the check accepts on its own.
 #trivy:ignore:AVD-AWS-0054
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.this.arn
   port              = 80
   protocol          = "HTTP"
 
-  # Default action = catch-all forward to the gateway. ALB evaluates
-  # listener *rules* (below) before falling back to this default action
-  # regardless of resource declaration order, so the /metrics block still
-  # applies first for matching paths — see aws_lb_listener_rule.block_metrics.
+  # Default action = catch-all forward to the gateway (no certificate) or a
+  # permanent redirect to HTTPS (certificate set). ALB evaluates listener
+  # *rules* (below) before falling back to the default action regardless of
+  # resource declaration order, so the /metrics block still applies first
+  # for matching paths — see aws_lb_listener_rule.block_metrics.
+  dynamic "default_action" {
+    for_each = local.https_enabled ? [] : [1]
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.gateway.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = local.https_enabled ? [1] : []
+    content {
+      type = "redirect"
+
+      redirect {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
+  }
+}
+
+# Port 443, only when a certificate is supplied. TLS 1.3 policy with 1.2
+# fallback (the AWS-recommended "modern" policy).
+resource "aws_lb_listener" "https" {
+  count = local.https_enabled ? 1 : 0
+
+  load_balancer_arn = aws_lb.this.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = var.ssl_policy
+  certificate_arn   = var.certificate_arn
+
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.gateway.arn
@@ -70,9 +118,11 @@ resource "aws_lb_listener" "http" {
 
 # /metrics must never be reachable through the public ALB (PLAN.md §3:
 # Prometheus /metrics is "non exposé publiquement via ALB") — matched and
-# short-circuited with a fixed 403 ahead of the default forward action.
+# short-circuited with a fixed 403 ahead of the default forward action, on
+# whichever listener forwards traffic (the HTTP one by default, the HTTPS
+# one when a certificate is set; the HTTP listener then only redirects).
 resource "aws_lb_listener_rule" "block_metrics" {
-  listener_arn = aws_lb_listener.http.arn
+  listener_arn = local.forwarding_listener_arn
   priority     = 1 # low number = evaluated before the listener's default forward
 
   action {

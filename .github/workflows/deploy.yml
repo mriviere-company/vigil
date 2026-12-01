@@ -35,9 +35,19 @@ concurrency:
   group: deploy-dev
   cancel-in-progress: false
 
+# Repository variables (Settings -> Secrets and variables -> Actions ->
+# Variables), see .github/REPO_SETTINGS.md and infra/README.md:
+#   TF_STATE_BUCKET      REQUIRED  S3 bucket holding the Terraform state
+#                                  (created by infra/scripts/bootstrap-backend.sh)
+#   AWS_DEPLOY_ROLE_ARN  REQUIRED  IAM role assumed via OIDC
+#   AWS_REGION           optional  defaults to ca-central-1
+#   ACM_CERTIFICATE_ARN  optional  enables HTTPS on the ALB (infra/README.md)
 env:
   AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
   TF_DIR: infra/environments/dev
+  TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  # Empty (variable unset) = HTTP only, same as the variable's default.
+  TF_VAR_certificate_arn: ${{ vars.ACM_CERTIFICATE_ARN }}
 
 jobs:
   # --- apply: build+push images, then bring the dev stack up ------------
@@ -47,6 +57,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check required repository variables
+        # The state bucket name is account-specific and deliberately not in
+        # the repo (infra/environments/dev/backend.tf is a partial backend
+        # config): fail early with an actionable message instead of a
+        # cryptic `terraform init` error.
+        run: |
+          missing=0
+          for v in TF_STATE_BUCKET; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Repository variable $v is not set. Run infra/scripts/bootstrap-backend.sh in your AWS account, then add the bucket name it prints as an Actions variable named $v (see infra/README.md)."
+              missing=1
+            fi
+          done
+          if [ -z "${{ vars.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "::error::Repository variable AWS_DEPLOY_ROLE_ARN is not set (see .github/REPO_SETTINGS.md)."
+            missing=1
+          fi
+          exit "$missing"
 
       - name: Resolve image tag
         id: tag
@@ -76,7 +105,10 @@ jobs:
           terraform_wrapper: false
 
       - name: terraform init
-        run: terraform -chdir=${{ env.TF_DIR }} init -input=false
+        run: |
+          terraform -chdir=${{ env.TF_DIR }} init -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="region=$AWS_REGION"
 
       - name: Bootstrap ECR repos (target apply)
         # The ECR repos images get pushed to are themselves created by
@@ -145,7 +177,13 @@ jobs:
           ALB_URL=$(terraform -chdir=${{ env.TF_DIR }} output -raw alb_url)
           echo "ALB URL: $ALB_URL"
           deadline=$((SECONDS + 300))
-          until curl -sf "$ALB_URL/v1/health"; do
+          # With HTTPS enabled the ALB's own *.elb.amazonaws.com name can't
+          # match the ACM certificate (issued for your domain), so this
+          # unauthenticated probe skips certificate verification (-k); real
+          # clients use your domain name. Nothing secret is sent.
+          CURL_OPTS="-sf"
+          case "$ALB_URL" in https://*) CURL_OPTS="-sfk" ;; esac
+          until curl $CURL_OPTS "$ALB_URL/v1/health"; do
             if [ "$SECONDS" -ge "$deadline" ]; then
               echo "::error::/v1/health did not become healthy within 5 minutes"
               exit 1
@@ -167,6 +205,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check required repository variables
+        # The state bucket name is account-specific and deliberately not in
+        # the repo (infra/environments/dev/backend.tf is a partial backend
+        # config): fail early with an actionable message instead of a
+        # cryptic `terraform init` error.
+        run: |
+          missing=0
+          for v in TF_STATE_BUCKET; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Repository variable $v is not set. Run infra/scripts/bootstrap-backend.sh in your AWS account, then add the bucket name it prints as an Actions variable named $v (see infra/README.md)."
+              missing=1
+            fi
+          done
+          if [ -z "${{ vars.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "::error::Repository variable AWS_DEPLOY_ROLE_ARN is not set (see .github/REPO_SETTINGS.md)."
+            missing=1
+          fi
+          exit "$missing"
+
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -179,7 +236,10 @@ jobs:
           terraform_wrapper: false
 
       - name: terraform init
-        run: terraform -chdir=${{ env.TF_DIR }} init -input=false
+        run: |
+          terraform -chdir=${{ env.TF_DIR }} init -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="region=$AWS_REGION"
 
       - name: terraform destroy
         # image_tag isn't needed here (its default "latest"/dev.auto.tfvars
