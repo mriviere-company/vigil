@@ -1,0 +1,7 @@
+# Copy to backend.hcl (git-ignored) and fill in your own values — or let
+# infra/scripts/bootstrap-backend.sh write it for you. Then:
+#   terraform init -backend-config=backend.hcl
+# The bucket is created by the bootstrap script. S3 bucket names are global:
+# pick a name only you can own (the script's default embeds your account ID).
+bucket = "vigil-tfstate-123456789012-ca-central-1"
+region = "ca-central-1"

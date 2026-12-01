@@ -26,6 +26,8 @@ venv/
 *.tfstate.*
 *.tfvars
 !*.auto.tfvars.example
+# Account-specific remote-state settings (bucket/region) — see backend.hcl.example
+backend.hcl
 # Committed deliberately: non-secret dev settings only (no API keys) —
 # scoped to this exact path so any future environment's tfvars stays
 # ignored by default.

@@ -1,16 +1,21 @@
 # Remote state: S3 for the state file, with Terraform's native S3 locking
 # (`use_lockfile`, GA since 1.11) — a lock object in the same bucket, no
-# second AWS resource to manage. The bucket must exist *before* the first
-# `terraform init` here — run scripts/bootstrap-backend.sh once (idempotent).
+# second AWS resource to manage.
 #
-# Terraform backend configuration blocks cannot reference input variables
-# or locals — the backend has to be resolvable before any variable is
-# evaluated, so these values are necessarily literal, not var-driven. To
-# point this environment at a different bucket (e.g. a second AWS account
-# or a renamed bucket), pass `-backend-config` flags or a
-# `-backend-config=path/to/override.hcl` file at `terraform init` time
-# rather than hand-editing this file. scripts/bootstrap-backend.sh's own
-# defaults match the literals below, so the common case needs no override.
+# PARTIAL backend configuration: the bucket and region are account-specific
+# (S3 bucket names are global, so a literal here would point every fork at
+# the original author's bucket), so they are NOT in this file. Terraform
+# backend blocks cannot reference variables or locals, so they are supplied
+# at init time instead:
+#
+#   scripts/bootstrap-backend.sh        # once per account: creates the
+#                                       # bucket and writes backend.hcl
+#   terraform init -backend-config=backend.hcl
+#
+# backend.hcl is git-ignored (see backend.hcl.example for its shape). CI
+# passes the same two values as `-backend-config` flags (deploy.yml, from
+# the TF_STATE_BUCKET repository variable). `key`, `use_lockfile` and
+# `encrypt` are the same for everyone, so they stay literal here.
 #
 # History: this originally used the classic DynamoDB lock table
 # (`dynamodb_table`), the long-standing standard setup. Terraform 1.15
@@ -20,9 +25,8 @@
 # ever needed for older Terraform versions.
 terraform {
   backend "s3" {
-    bucket       = "vigil-api-tfstate-dev"
+    # bucket and region: supplied via -backend-config (see above).
     key          = "dev/terraform.tfstate"
-    region       = "ca-central-1"
     use_lockfile = true
     encrypt      = true
   }
