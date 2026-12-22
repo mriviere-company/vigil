@@ -9,7 +9,7 @@
 #
 # Multi-stage build. Stages:
 #   model         throwaway: exports + int8-quantizes the real model (torch &
-#                 optimum live here only, never in a runtime stage)
+#                 transformers live here only, never in a runtime stage)
 #   builder       runtime venv (onnxruntime + tokenizers, no torch)
 #   runtime-stub  app only, MODEL_BACKEND=stub: tiny and instant, for fast
 #                 dev/CI where deterministic fake scores are enough

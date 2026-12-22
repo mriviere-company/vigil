@@ -31,6 +31,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      # One security PR per project instead of one per package.
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "uv"
     directory: "/inference/image"
@@ -41,6 +46,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      # One security PR per project instead of one per package.
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "uv"
     directory: "/inference/common"
@@ -51,6 +61,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      # One security PR per project instead of one per package.
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   # Docker base images: one Dockerfile per service, common/ has none of
   # its own (shared library, not a container).

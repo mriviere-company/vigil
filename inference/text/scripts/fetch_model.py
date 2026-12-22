@@ -1,10 +1,10 @@
 """Produces the quantized ONNX model + tokenizer used by OnnxModel.
 
-Dev-only: needs the "export" dependency group (optimum+transformers, which
-pull in torch), which is *not* installed by a plain `uv sync` — it would
-otherwise drag a multi-hundred-MB training stack into the runtime image for
-something only needed once, at build/dev time. Runtime stays onnxruntime +
-tokenizers only (see [project.dependencies] in pyproject.toml).
+Dev-only: needs the "export" dependency group (transformers+torch), which is
+*not* installed by a plain `uv sync` — it would otherwise drag a
+multi-hundred-MB training stack into the runtime image for something only
+needed once, at build/dev time. Runtime stays onnxruntime + tokenizers only
+(see [project.dependencies] in pyproject.toml).
 
 Why export instead of a plain download: unlike the previous backend
 (Xenova/toxic-bert, which shipped a ready `onnx/model_quantized.onnx` file we
@@ -84,19 +84,18 @@ def _score(session: InferenceSession, tokenizer: Tokenizer, text: str) -> float:
 def _export_fp32(staging_dir: Path) -> None:
     """Exports the pytorch checkpoint to ONNX + saves the fast tokenizer.
 
-    Imports optimum/transformers lazily, inside this function, so that
-    merely importing this module (e.g. from a test) never requires the
-    "export" group to be installed — only actually calling this does.
+    Imports torch/transformers lazily, inside this function, so that merely
+    importing this module (e.g. from a test) never requires the "export"
+    group to be installed — only actually calling this does.
     """
-    from optimum.onnxruntime import ORTModelForSequenceClassification
-    from transformers import AutoTokenizer
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     print(f"exporting {MODEL_ID}@{MODEL_REVISION} to ONNX (fp32)...")
-    model = ORTModelForSequenceClassification.from_pretrained(
-        MODEL_ID, revision=MODEL_REVISION, export=True
-    )
-    model.save_pretrained(staging_dir)
-
+    # eager attention + float32: plain ONNX ops, and the checkpoint's own dtype.
+    model = AutoModelForSequenceClassification.from_pretrained(
+        MODEL_ID, revision=MODEL_REVISION, attn_implementation="eager", dtype=torch.float32
+    ).eval()
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
     if not tokenizer.is_fast:
         raise RuntimeError(
@@ -104,6 +103,21 @@ def _export_fp32(staging_dir: Path) -> None:
             "be loaded by the runtime's Tokenizer.from_file without transformers"
         )
     tokenizer.save_pretrained(staging_dir)
+
+    # Two sentences of different lengths: a batch of one would freeze the
+    # batch axis, and padding exercises the attention mask.
+    sample = tokenizer(["Hello there.", "A somewhat longer sample."], padding=True)
+    axes = {0: "batch_size", 1: "sequence_length"}
+    torch.onnx.export(
+        model,
+        (torch.tensor(sample["input_ids"]), torch.tensor(sample["attention_mask"])),
+        str(staging_dir / "model.onnx"),
+        input_names=["input_ids", "attention_mask"],
+        output_names=["logits"],
+        dynamic_axes={"input_ids": axes, "attention_mask": axes, "logits": {0: "batch_size"}},
+        opset_version=17,
+        dynamo=False,
+    )
 
 
 def _quantize(fp32_path: Path, int8_path: Path) -> None:

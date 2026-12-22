@@ -46,19 +46,23 @@ dev = [
 # Heavier than a plain Hub download: unitary/multilingual-toxic-xlm-roberta has
 # no ready-made ONNX export on the Hub (verified: no onnx-community/Xenova
 # mirror exists for it, only unofficial third-party re-uploads we chose not to
-# trust for production weights), so this group carries optimum+transformers
-# (and their torch dependency) to export it ourselves, once, at dev/build
+# trust for production weights), so this group carries transformers+torch
+# (and onnx, for the export and quantization) to export it ourselves, once, at dev/build
 # time. None of this reaches the runtime image (see [project.dependencies]).
 # Run with: uv sync --group export && uv run --group export python scripts/fetch_model.py
 export = [
-  "optimum[onnxruntime]>=2.0",
-  "transformers>=4.57",
+  # No optimum: its ONNX exporter caps transformers below 4.58, which keeps
+  # known vulnerabilities (fixed in 5.25). torch.onnx does the export instead.
+  "transformers>=5.25",
+  "onnx>=1.17",
+  # Repeated from the runtime dependencies: the script quantizes and checks the
+  # model with them, and the Dockerfile installs this group alone.
+  "onnxruntime>=1.19",
+  "tokenizers>=0.20",
+  "numpy>=1.26",
   "sentencepiece>=0.2",
   "protobuf>=5",
-  # Not imported directly, but pulled in transitively by optimum; listed
-  # explicitly so the [tool.uv.sources] CPU-index pin below actually takes
-  # effect (uv only applies a source override to a name it sees as a
-  # requirement of this project, not to arbitrary transitive packages).
+  # Runs the export; the [tool.uv.sources] CPU-index pin above applies to it.
   "torch>=2.4",
 ]
 
@@ -88,7 +92,7 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # "export"-group-only libs (scripts/fetch_model.py), not installed by a
 # plain `uv sync`; without type stubs either way.
-module = ["optimum.*", "transformers.*"]
+module = ["transformers.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
